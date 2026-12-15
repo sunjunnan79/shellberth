@@ -1,0 +1,13 @@
+# 仅供离线迁移使用，在仓库根目录与 compose.yaml 一起加载。
+services:
+  storage:
+    image: shellberth-migrate:local
+    build:
+      context: ./storage
+      target: migrate
+    volumes:
+      - ./tools/migrate/migrate.py:/app/migrate.py:ro
+      - user-registry:/registry
+      - dynamic-state:/legacy:ro
+volumes:
+  dynamic-state:

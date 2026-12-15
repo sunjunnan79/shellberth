@@ -1,0 +1,457 @@
+openapi: 3.0.3
+info:
+  title: ShellBerth API
+  version: 2.2.0
+  description: |
+    ShellBerth 为 AI Agent 提供无状态 Bash 和加密工作区。先用用户 API Key 换取短期 Bearer 令牌，服务端决定用户身份和工作区。
+    每次调用创建独立会话，文件通过工作区跨请求保留。文件按 0600、目录按 0700 固定展示。密文由 Storage 异步回写，失败不自动回滚。
+    每次调用由执行器独立限制 512 MiB 内存、0.5 核 CPU 和 64 个进程或线程。默认全局并发 2，每用户并发 1。Bash 按用户每分钟补充 10 个令牌，突发容量 3。
+    文件工具共享并发名额，免扣 Bash 令牌。三个工具均接收并返回 JSON。
+servers:
+  - url: http://127.0.0.1:18772
+    description: ShellBerth 本地默认地址
+tags:
+  - name: Auth
+    description: 业务后端签发与撤销工具令牌
+  - name: Tools
+    description: Agent 工具
+  - name: Health
+    description: 网关和执行器状态
+security:
+  - bearerAuth: []
+paths:
+  /v1/users:
+    post:
+      tags: [Auth]
+      operationId: createUser
+      summary: 动态创建用户并一次性返回 API Key
+      description: 由可信后端持独立管理密钥调用。禁止缓存响应。
+      security:
+        - adminKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id]
+              properties:
+                user_id: { type: string, pattern: '^[a-z][a-z0-9_]{0,30}$' }
+            example: { user_id: user_001 }
+      responses:
+        '201':
+          description: 保存本次返回的 API Key，无法再次查询明文。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id, api_key]
+                properties:
+                  user_id: { type: string }
+                  api_key: { type: string }
+              example: { user_id: user_001, api_key: example-only }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: 缺少有效管理员密钥或混用凭据。
+        '409':
+          description: 用户标识已占用，已有密钥不会变更。
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '503':
+          description: 用户登记卷不可用。
+  /v1/users/rotate-key:
+    post:
+      tags: [Auth]
+      operationId: rotateUserKey
+      summary: 重置用户 API Key，撤销该用户所有短期令牌
+      description: 由可信后端持独立管理密钥调用。禁止缓存响应。
+      security:
+        - adminKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id]
+              properties:
+                user_id: { type: string, pattern: '^[a-z][a-z0-9_]{0,30}$' }
+            example: { user_id: user_001 }
+      responses:
+        '200':
+          description: 保存本次返回的 API Key，无法再次查询明文。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id, api_key]
+                properties:
+                  user_id: { type: string }
+                  api_key: { type: string }
+              example: { user_id: user_001, api_key: example-only }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: 缺少有效管理员密钥或混用凭据。
+        '404':
+          description: 用户不存在。
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '503':
+          description: 用户登记卷不可用。
+  /v1/auth/token:
+    post:
+      tags: [Auth]
+      operationId: issueToolToken
+      summary: 使用用户 API Key 换取工具令牌
+      description: |
+        仅限可信后端。只传 OPEN-SANDBOX-API-KEY。每用户最多 32 个有效令牌。
+        可省略整个请求体，默认开放三个工具。只读访问仅授予 file_read。bash 可通过命令读写整个用户工作区。
+      security:
+        - userApiKey: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                scopes: { $ref: '#/components/schemas/ToolScopes' }
+            example: {}
+      responses:
+        '200':
+          description: 有效期 900 秒。网关重启后需重新签发。禁止缓存响应。
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, token_type, expires_in, scopes]
+                properties:
+                  access_token: { type: string }
+                  token_type: { type: string, enum: [Bearer] }
+                  expires_in: { type: integer, enum: [900] }
+                  scopes: { $ref: '#/components/schemas/ToolScopes' }
+              example: { access_token: example-only, token_type: Bearer, expires_in: 900, scopes: [bash, file_read, file_write] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: 用户 API Key 缺失、无效或混入其他身份凭据。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: unauthorized, message: 需要有效的用户 API Key }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+    delete:
+      tags: [Auth]
+      operationId: revokeToolToken
+      summary: 撤销当前 Bearer 令牌
+      responses:
+        '204':
+          description: 此令牌不能再发起请求，已获准的执行继续运行。
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /v1/tools/bash:
+    post:
+      tags: [Tools]
+      operationId: bash
+      summary: 执行一次 Bash 脚本
+      description: 工作目录为 /workspace，HOME 为 /tmp。每次调用重置 Shell 状态。非零退出码也会返回 HTTP 200，已完成的文件修改可能保留。请检查 exit_code。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BashRequest' }
+      responses:
+        '200':
+          description: 命令已返回退出码。
+          headers:
+            Server-Timing: { $ref: '#/components/headers/Timing' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BashResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422':
+          description: 任务触发组内 OOM，写入可能已生效。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: memory_exceeded, message: '任务组内存超限，文件修改可能已生效' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/ExecutionFailed' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+  /v1/tools/file/read:
+    post:
+      tags: [Tools]
+      operationId: file_read
+      summary: 读取工作区或官方目录中的普通文件
+      description: 相对路径从 /workspace 起算，绝对路径可以位于 /workspace 或 /official。最多读取 1 MiB。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FileReadRequest' }
+      responses:
+        '200':
+          description: 文件操作成功。
+          headers:
+            Server-Timing: { $ref: '#/components/headers/Timing' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FileReadResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/InvalidFile' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/ExecutionFailed' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+  /v1/tools/file/write:
+    post:
+      tags: [Tools]
+      operationId: file_write
+      summary: 创建或覆盖工作区普通文件
+      description: 相对路径从 /workspace 起算，绝对路径限于 /workspace。自动创建父目录，写入内容解码后最多 1 MiB。后续调用可立即读取。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FileWriteRequest' }
+      responses:
+        '200':
+          description: 文件操作成功。
+          headers:
+            Server-Timing: { $ref: '#/components/headers/Timing' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FileWriteResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '422': { $ref: '#/components/responses/InvalidFile' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '502': { $ref: '#/components/responses/ExecutionFailed' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Timeout' }
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: health
+      summary: 检查网关存活状态
+      security: []
+      responses:
+        '200':
+          description: 检查通过。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ok] }
+              example: { status: ok }
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: ready
+      summary: 检查网关能否连接具备隔离能力的执行器
+      security: []
+      responses:
+        '200':
+          description: 检查通过。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ready] }
+              example: { status: ready }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    adminKey:
+      type: apiKey
+      in: header
+      name: X-Sandbox-Admin-Key
+      description: 仅限可信后端使用，取自本机 .local/secure/admin.key。
+    userApiKey:
+      type: apiKey
+      in: header
+      name: OPEN-SANDBOX-API-KEY
+      description: 仅用于网关签发。不要使用 Execd 管理令牌。
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: 使用当前用户的 Bearer 令牌。Swagger UI 的 Authorize 中只填写令牌本身。
+  headers:
+    Timing:
+      description: 会话创建和删除的耗时，单位为毫秒。
+      schema: { type: string, example: 'session;dur=125, delete;dur=35' }
+    RetryAfter:
+      description: 建议等待的秒数。
+      schema: { type: integer, minimum: 1 }
+  responses:
+    BadRequest:
+      description: JSON、命令、路径、编码或内容无效。未知字段会被拒绝。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: invalid_json, message: '请求体须为符合工具定义的 JSON 对象' }
+    Unauthorized:
+      description: 用户令牌缺失或无效。
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, example: Bearer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: unauthorized, message: '需要有效的 Bearer 令牌' }
+    Forbidden:
+      description: 令牌未授权该工具、文件路径超出授权范围，或指向符号链接。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: forbidden_path, message: '该路径不可执行此文件操作' }
+    NotFound:
+      description: 文件不存在。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: file_not_found, message: '文件不存在' }
+    TooLarge:
+      description: 请求体或内容超限。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: payload_too_large, message: '请求体超过大小限制' }
+    InvalidFile:
+      description: 文件工具只处理普通文件。读取非 UTF-8 文件时请指定 base64。memory_exceeded 表示任务组内存超限。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: invalid_file_type, message: '文件工具仅处理普通文件' }
+    RateLimited:
+      description: 签发名额、频率或并发已达上限。按 Retry-After 秒数等待后重试。
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: rate_limited, message: '执行频率或并发数已达上限' }
+    ExecutionFailed:
+      description: 执行器或文件操作异常。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: execution_failed, message: '隔离执行或文件操作失败' }
+    Unavailable:
+      description: 执行器或工作区暂不可用。遇到 cleanup_pending 或 workspace_unavailable 时先核对结果，避免重复写入。
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: executor_unavailable, message: '无法创建隔离会话' }
+    Timeout:
+      description: 运行超时。文件修改可能已生效。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: execution_timeout, message: '操作执行超时' }
+  schemas:
+    ToolScopes:
+      type: array
+      uniqueItems: true
+      minItems: 1
+      maxItems: 3
+      items: { type: string, enum: [bash, file_read, file_write] }
+    BashRequest:
+      type: object
+      additionalProperties: false
+      required: [command]
+      properties:
+        command:
+          type: string
+          minLength: 1
+          maxLength: 32768
+          description: UTF-8 编码后最多 32768 字节，禁止全空白和 NUL。
+        timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 30
+          default: 30
+          description: 命令墙钟时间，HTTP 总耗时还包括会话和工作区处理。
+      example: { command: 'printf hello', timeout_seconds: 5 }
+    BashResult:
+      type: object
+      required: [output, exit_code, truncated]
+      properties:
+        output:
+          type: string
+          description: 合并的标准输出和标准错误，最多 256 KiB。
+        exit_code: { type: integer, description: 进程退出码。 }
+        truncated: { type: boolean, description: 输出是否达到上限并被截断。 }
+      example: { output: hello, exit_code: 0, truncated: false }
+    Path:
+      type: string
+      minLength: 1
+      maxLength: 1024
+      description: |
+        请求路径最多 1024 个 UTF-8 字节，每段最多 255 字节。
+        使用正斜杠分隔，禁止反斜杠、控制字符、空段、单点段和双点段。
+    Encoding:
+      type: string
+      enum: [utf8, base64]
+      default: utf8
+    FileReadRequest:
+      type: object
+      additionalProperties: false
+      required: [path]
+      properties:
+        path: { $ref: '#/components/schemas/Path' }
+        encoding: { $ref: '#/components/schemas/Encoding' }
+      example: { path: demo.txt, encoding: utf8 }
+    FileWriteRequest:
+      type: object
+      additionalProperties: false
+      required: [path, content]
+      properties:
+        path: { $ref: '#/components/schemas/Path' }
+        encoding: { $ref: '#/components/schemas/Encoding' }
+        content:
+          type: string
+          description: 允许空字符串。二进制数据使用标准 Base64 并将 encoding 设为 base64。
+      example: { path: demo.txt, content: hello, encoding: utf8 }
+    FileWriteResult:
+      type: object
+      required: [path, bytes]
+      properties:
+        path: { type: string, description: 工作区内的绝对路径。 }
+        bytes: { type: integer, minimum: 0, maximum: 1048576, description: 解码后的实际字节数。 }
+      example: { path: /workspace/demo.txt, bytes: 5 }
+    FileReadResult:
+      type: object
+      required: [path, bytes, content, encoding]
+      properties:
+        path: { type: string, description: 文件的绝对路径。 }
+        bytes: { type: integer, minimum: 0, maximum: 1048576, description: 文件原始字节数。 }
+        content: { type: string }
+        encoding: { $ref: '#/components/schemas/Encoding' }
+      example: { path: /workspace/demo.txt, bytes: 5, content: hello, encoding: utf8 }
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, description: 供程序判断的错误标识。 }
+        message: { type: string, description: 面向调用方的中文说明。 }

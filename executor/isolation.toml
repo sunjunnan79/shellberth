@@ -1,0 +1,3 @@
+# 共享 Execd 允许的宿主挂载源仅含短期明文租约和官方资源。
+upper_root = "/var/lib/execd/isolation"
+allowed_writable = ["/views", "/opt/shellberth/official"]
