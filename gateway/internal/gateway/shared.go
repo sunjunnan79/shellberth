@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 	"time"
 
 	"shellberth/gateway/internal/config"
@@ -19,6 +20,9 @@ import (
 var leaseName = regexp.MustCompile("^lease-[0-9]+$")
 
 type sharedWorkspaces struct {
+	// bwrap 递归绑定根目录时，其他请求不能撤销 Execd 的命名空间或 Storage 的
+	// 工作区挂载。创建之间可并行，命令运行期间不持锁。启动探针在监听前独占运行。
+	mounts    sync.RWMutex
 	directory *directory
 	client    *execd.Client
 }
@@ -28,11 +32,37 @@ type workspaceLease struct {
 	view        net.Conn
 }
 
-func (l *workspaceLease) remove() error {
-	if l.view != nil {
-		l.view.Close()
+// 创建请求发出后，即使调用方断开也要取回会话标识，以便后续清理。
+// 读锁只覆盖创建阶段，多个租户可以同时等待各自的 Bubblewrap 就绪。
+func (s *sharedWorkspaces) createSession(ctx context.Context, user config.User, source string) (string, error) {
+	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	defer cancel()
+	s.mounts.RLock()
+	defer s.mounts.RUnlock()
+	return s.client.CreateLease(createCtx, user, source)
+}
+
+// 等待正在创建的会话完成绑定后，再开始计算 Execd 删除操作的超时。
+func (s *sharedWorkspaces) deleteSession(id string) error {
+	s.mounts.Lock()
+	defer s.mounts.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return s.client.Delete(ctx, id)
+}
+
+// 即使创建失败或调用方取消，也等待 Storage 完成卸载，避免异步断连清理与后续创建重叠。
+func (s *sharedWorkspaces) release(l *workspaceLease) error {
+	if l.view == nil {
+		return nil
 	}
-	return os.RemoveAll(l.dir)
+	s.mounts.Lock()
+	defer s.mounts.Unlock()
+	// 正常路径在回包前确认，提前退出时由 defer 兜底。每份租约只能归还一次。
+	conn := l.view
+	l.view = nil
+	defer conn.Close()
+	return releaseView(conn)
 }
 
 // NewShared 保持全局并发和速率限制，同一用户保留单写者限制。
@@ -91,7 +121,9 @@ func probeShared(ctx context.Context, client *execd.Client, user config.User) (e
 	if err != nil {
 		return err
 	}
-	defer lease.view.Close()
+	defer func() {
+		err = errors.Join(err, releaseView(lease.view), lease.view.Close())
+	}()
 	id, err := client.CreateLease(ctx, user, lease.source)
 	if err != nil {
 		return err

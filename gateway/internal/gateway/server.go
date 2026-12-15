@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -115,7 +116,10 @@ func (s *server) withSession(
 		return
 	}
 	defer func() {
-		if err := lease.remove(); err != nil {
+		if err := s.shared.release(lease); err != nil {
+			s.log.Warn("归还工作区失败", "user", user.ID, "error", err)
+		}
+		if err := os.RemoveAll(lease.dir); err != nil {
 			s.log.Warn("清理临时工作区租约失败", "user", user.ID, "error", err)
 		}
 	}()
@@ -131,11 +135,7 @@ func (s *server) withSession(
 		return
 	}
 	started := time.Now()
-	// 创建请求一旦发出，网关继续等待会话标识，即使外部调用者已断开。
-	// 拿到标识后仍执行清理，避免失去一个已创建会话的引用。
-	createCtx, cancelCreate := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
-	id, err := s.shared.client.CreateLease(createCtx, user, lease.source)
-	cancelCreate()
+	id, err := s.shared.createSession(ctx, user, lease.source)
 	if err != nil {
 		s.log.Warn("创建隔离会话失败", "user", user.ID, "error", err)
 		writeError(w, 503, "executor_unavailable", "无法创建隔离会话")
@@ -151,7 +151,7 @@ func (s *server) withSession(
 	// 网关只请求一次逻辑会话删除。若请求失败，放弃租约让 Executor 独立回收，
 	// 不重试操作，也不因单次清理异常退出整个网关。
 	deleteStart := time.Now()
-	deleteErr := s.deleteSession(id)
+	deleteErr := s.shared.deleteSession(id)
 	if deleteErr != nil {
 		s.log.Warn("隔离会话删除未确认", "session", id, "error", deleteErr)
 		_ = owner.Close()
@@ -166,7 +166,7 @@ func (s *server) withSession(
 	if finished != nil {
 		runErr = finished
 	}
-	if err := releaseView(lease.view); err != nil && runErr == nil {
+	if err := s.shared.release(lease); err != nil && runErr == nil {
 		writeError(w, 503, "workspace_unavailable", "工作区释放未确认，文件可能已修改")
 		return
 	}
@@ -175,10 +175,4 @@ func (s *server) withSession(
 		return
 	}
 	writeJSON(w, 200, result)
-}
-
-func (s *server) deleteSession(id string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	return s.shared.client.Delete(ctx, id)
 }

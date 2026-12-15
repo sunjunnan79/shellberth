@@ -40,6 +40,9 @@ class Handler(socketserver.StreamRequestHandler):
 
 
 class Server(socketserver.ThreadingUnixStreamServer):
+    # 突发开户和挂载会同时连接本地套接字。扩大等待 accept 的队列，
+    # 避免默认的 5 个槽位过早耗尽。工具并发上限仍由 Gateway 控制。
+    request_queue_size = 128
     daemon_threads = True
 
     def service_actions(self):

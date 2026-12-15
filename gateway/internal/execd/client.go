@@ -33,9 +33,8 @@ var (
 )
 
 type Client struct {
-	base, token  string
-	http         *http.Client
-	mountChanges chan struct{}
+	base, token string
+	http        *http.Client
 }
 
 func New(base, token string) (*Client, error) {
@@ -49,7 +48,6 @@ func New(base, token string) (*Client, error) {
 	}
 	return &Client{
 		base: strings.TrimRight(base, "/"), token: token,
-		mountChanges: make(chan struct{}, 1),
 		http: &http.Client{
 			Transport: &http.Transport{
 				DialContext:           (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
@@ -96,15 +94,6 @@ func (c *Client) CreateLease(ctx context.Context, u config.User, source string) 
 	if !leaseSource.MatchString(source) || u.UID < 10000 || u.UID > 60000 || u.GID != u.UID {
 		return "", errors.New("不符合格式的共享工作区租约")
 	}
-	return c.create(ctx, u, source)
-}
-
-func (c *Client) create(ctx context.Context, u config.User, source string) (string, error) {
-	unlock, err := c.lockMountChanges(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
 	input := map[string]any{
 		"profile": "strict", "uid": u.UID, "gid": u.GID, "uid_mode": "setpriv",
 		"share_net": false, "idle_timeout_seconds": 120,
@@ -153,29 +142,12 @@ func (c *Client) Delete(ctx context.Context, id string) error {
 	if !sessionID.MatchString(id) {
 		return errors.New("会话标识无效")
 	}
-	unlock, err := c.lockMountChanges(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	err = c.json(ctx, http.MethodDelete, sessionURL(id), nil, nil)
+	err := c.json(ctx, http.MethodDelete, sessionURL(id), nil, nil)
 	var status *statusError
 	if errors.As(err, &status) && status.status == http.StatusNotFound {
 		return nil
 	}
 	return err
-}
-
-// bubblewrap 初始化时会递归绑定容器根目录，而 Execd 在创建和删除会话时
-// 更新 /run/execd/namespaces 的挂载。并发删除可让正在重挂载的路径消失。
-// 只串行化涉及挂载变更的调用，已创建会话的命令和文件操作仍可并行。
-func (c *Client) lockMountChanges(ctx context.Context) (func(), error) {
-	select {
-	case c.mountChanges <- struct{}{}:
-		return func() { <-c.mountChanges }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 }
 
 // Upload 与 Download 只操作网关生成的会话临时文件名，用户文件路径交给
