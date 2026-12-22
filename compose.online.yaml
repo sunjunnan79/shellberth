@@ -1,0 +1,18 @@
+# 仅供可信任务显式启用。保留原有 control 网络，另接 Docker 出口网络。
+# 所有会话均可访问执行器可达的公网和内网地址，不做域名过滤。
+services:
+  executor:
+    networks: [egress]
+    configs:
+      - source: online
+        target: /etc/shellberth-online
+  gateway:
+    environment:
+      SHELLBERTH_SHARE_NET: "true"
+
+networks:
+  egress:
+
+configs:
+  online:
+    content: "enabled"

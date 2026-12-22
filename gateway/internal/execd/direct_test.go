@@ -12,6 +12,7 @@ import (
 // 直接向官方接口发出的请求必须始终包含私网认证、严格隔离和两条固定绑定。
 // 使用测试服务器观察真实序列化结果，不依赖本机 Docker 环境。
 func TestDirectSessionPolicy(t *testing.T) {
+	t.Setenv("SHELLBERTH_SHARE_NET", "")
 	const source = "/views/lease-1234"
 	const id = "3d2a1b00-aaaa-aaaa-aaaa-1234567890ab"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +50,17 @@ func TestDirectSessionPolicy(t *testing.T) {
 	got, err := client.CreateLease(context.Background(), config.User{UID: 10001, GID: 10001}, source)
 	if err != nil || got != id {
 		t.Fatal(got, err)
+	}
+}
+
+// 网络开关在客户端初始化时读取，只有部署明确设置 true 才允许共享。
+func TestNetworkOptIn(t *testing.T) {
+	for _, value := range []string{"", "false", "invalid", "true"} {
+		t.Setenv("SHELLBERTH_SHARE_NET", value)
+		client, err := New("http://executor:44772", "test-token")
+		if err != nil || client.shareNet != (value == "true") {
+			t.Fatalf("网络配置 %q 未按预期生效: %v", value, err)
+		}
 	}
 }
 

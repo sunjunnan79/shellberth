@@ -24,6 +24,8 @@ COPY --from=upstream /usr/local/bin/bwrap /usr/local/bin/bwrap
 COPY --from=upstream /opt/opensandbox/opensandbox-session-gate /opt/opensandbox/opensandbox-session-gate
 COPY --from=upstream /opt/opensandbox/opensandbox-launcher /opt/opensandbox/opensandbox-launcher
 COPY --from=executor-build /out/ /opt/shellberth/
+# slim 镜像默认不带根证书。复用 Debian 构建镜像的 CA 包，供联网会话校验 HTTPS。
+COPY --from=executor-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 # 直接使用 Execd 的配置入口。镜像只保存固定参数，令牌摘要在启动时生成。
 ENV EXECD_INIT_AUTH=true EXECD_ISOLATION_CONFIG=/opt/shellberth/isolation.toml
 ENV PATH=/opt/shellberth/bin:${PATH}

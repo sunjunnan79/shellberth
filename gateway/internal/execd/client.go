@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -35,6 +36,7 @@ var (
 type Client struct {
 	base, token string
 	http        *http.Client
+	shareNet    bool
 }
 
 func New(base, token string) (*Client, error) {
@@ -48,6 +50,8 @@ func New(base, token string) (*Client, error) {
 	}
 	return &Client{
 		base: strings.TrimRight(base, "/"), token: token,
+		// 仅接受部署时显式开启。请求体和用户环境均不能覆盖会话网络策略。
+		shareNet: os.Getenv("SHELLBERTH_SHARE_NET") == "true",
 		http: &http.Client{
 			Transport: &http.Transport{
 				DialContext:           (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
@@ -83,7 +87,7 @@ func (c *Client) Ready(ctx context.Context) error {
 		PrivateNet bool `json:"setpriv_net_available"`
 	}
 	err := c.json(ctx, http.MethodGet, api+"/capabilities", nil, &caps)
-	if err == nil && (!caps.Available || !caps.Setpriv || !caps.PrivateNet) {
+	if err == nil && (!caps.Available || !caps.Setpriv || (!c.shareNet && !caps.PrivateNet)) {
 		return errors.New("Execd 未启用 setpriv 和私有网络所需的隔离能力")
 	}
 	return err
@@ -96,7 +100,7 @@ func (c *Client) CreateLease(ctx context.Context, u config.User, source string) 
 	}
 	input := map[string]any{
 		"profile": "strict", "uid": u.UID, "gid": u.GID, "uid_mode": "setpriv",
-		"share_net": false, "idle_timeout_seconds": 120,
+		"share_net": c.shareNet, "idle_timeout_seconds": 120,
 		"env_passthrough": map[string]string{"mode": "deny"},
 		"workspace":       map[string]string{"path": Workspace, "mode": "ro"},
 		"binds": []bindMount{

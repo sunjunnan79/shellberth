@@ -46,13 +46,16 @@ test ! -e /run/supervisor.sock
 test ! -e /run/jobs
 test ! -w /sys/fs/cgroup
 test -z "${EXECD_ACCESS_TOKEN:-}"
-python3 -c 'import socket; assert [n for _,n in socket.if_nameindex()]==["lo"]'
+python3 -c 'import socket,os; assert (len(socket.if_nameindex())>1)==os.path.exists("/etc/shellberth-online")'
 test "$(ulimit -Hc)" = 0
 test "$(ulimit -Hn)" = 256
 test "$(ulimit -Hu)" = 64
 test "$(ulimit -Hf)" = 16384
 test "$(ulimit -Ht)" = 30
-test "$(ulimit -Hv)" = 524288
+test "$(ulimit -Hv)" = 1048576
+# CLI 由部署方选装，基础镜像只需要保证默认地址和资源限制。
+test "$CCNU_KB_BASE_URL" = https://ccnu-kb.muxixyz.com
+if command -v kbctl >/dev/null; then kbctl --help >/dev/null; fi
 test -e /opt/shellberth/isolation.toml
 if cat /opt/shellberth/isolation.toml >/dev/null 2>&1; then exit 1; fi
 test -d /official && test ! -w /official || exit 1
@@ -75,4 +78,4 @@ content=$(post "$auth" tools/file/read '{"path":"check.txt"}' | field content)
 run <<< 'rm check.txt'
 auth="Authorization: Bearer $other"
 run <<< 'test "$(cat check.txt)" = other && rm check.txt'
-echo '通过文件互读、固定权限、租户隔离、断网和资源限制验证'
+echo '通过文件互读、固定权限、租户隔离、网络策略和资源限制验证'

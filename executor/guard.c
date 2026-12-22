@@ -89,7 +89,9 @@ static int limit_workload(void) {
         return 0;
     const struct { int resource; rlim_t value; } limits[] = {
         {RLIMIT_NPROC, 64}, {RLIMIT_NOFILE, 256}, {RLIMIT_FSIZE, 16 << 20},
-        {RLIMIT_CPU, 30}, {RLIMIT_AS, 512 << 20},
+        /* 64 位 Go 启动时会预留页索引的虚拟地址空间。给 kbctl 留足映射空间，
+         * 整个请求的实际内存仍由 Supervisor 的 memory.max 限制在 512 MiB。 */
+        {RLIMIT_CPU, 30}, {RLIMIT_AS, 1UL << 30},
     };
     for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); ++i) {
         struct rlimit limit = {limits[i].value, limits[i].value};
@@ -100,7 +102,9 @@ static int limit_workload(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2 || !isolated() || !loopback_only() || !limit_workload()) {
+    /* 只有部署方能挂入只读开关。会话环境变量和用户命令不能改变启动策略。 */
+    int online = access("/etc/shellberth-online", F_OK) == 0;
+    if (argc < 2 || !isolated() || (!online && !loopback_only()) || !limit_workload()) {
         fputs("会话权限、网络或资源限制未满足，拒绝执行\n", stderr);
         return 125;
     }
@@ -145,6 +149,9 @@ int main(int argc, char **argv) {
     if (syscall(SYS_landlock_restrict_self, ruleset, 0) == -1)
         return reject("Landlock restrict self");
     close(ruleset);
+    /* Execd 禁止继承容器环境。只在受限会话中设置知识库的公开地址。 */
+    if (setenv("CCNU_KB_BASE_URL", "https://ccnu-kb.muxixyz.com", 1))
+        return reject("CCNU_KB_BASE_URL");
     /* 规则作用于当前进程及其后代，exec 后仍有效，用户进程无法撤销。 */
     execv(argv[1], &argv[1]);
     return reject("Landlock exec");

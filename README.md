@@ -129,6 +129,27 @@ curl -fsS "$BASE/tools/file/read" -H "Authorization: Bearer $TOKEN" \
 
 管理员密钥只用于用户管理，请勿交给 Agent。若丢失用户密钥，使用相同的管理请求头和请求体调用 `POST /v1/users/rotate-key`。轮换会撤销旧令牌，保留工作区。
 
+### 可选的直接联网模式
+
+默认会话只有回环接口。仅在所有任务均可信时，使用 [Compose 联网配置](compose.online.yaml) 为执行器接入 Docker 出口网络，并让会话共享执行器网络。切换前先结束在途任务，在仓库根目录执行以下命令。
+
+```bash
+# 开启直接联网，当前终端的后续 Compose 命令也使用此配置
+export COMPOSE_PATH_SEPARATOR='|'
+export COMPOSE_FILE='compose.yaml|compose.online.yaml'
+bash start.sh
+
+# 恢复默认断网模式
+export COMPOSE_FILE=compose.yaml
+bash start.sh
+```
+
+要跨终端保留选择，可将 `COMPOSE_PATH_SEPARATOR` 和 `COMPOSE_FILE` 写入本地 `.env`，关闭时删除这两项并重建服务。不要单独设置网关的 `SHELLBERTH_SHARE_NET`，执行器还会检查由 Compose 挂入的只读标记。
+
+**联网范围覆盖全部租户。** 会话能访问公网、执行器可达的内网地址和 Execd 控制端口，也能通过网络发送工作区数据。此模式没有域名白名单，不能用于不可信任务。
+
+每次会话都会设置 `CCNU_KB_BASE_URL=https://ccnu-kb.muxixyz.com`。基础镜像可用 `curl -fsS "$CCNU_KB_BASE_URL/v1/healthz"` 测试联网。自行安装 [kbctl](https://github.com/muxi-Infra/ccnu-kb-CLI) 后也可以运行 `kbctl health`。
+
 ## 设计取舍
 
 | 选择 | 解决的问题 | 代价 |
@@ -175,7 +196,7 @@ curl -fsS "$BASE/tools/file/read" -H "Authorization: Bearer $TOKEN" \
 
 ## 安全边界
 
-[Compose](compose.yaml) 为执行器设置只读根文件系统、Seccomp 和禁止提权。Execd 使用 `strict`、`setpriv`、`share_net=false` 和独立挂载。[guard](executor/guard.c) 在用户命令执行前检查有效权限、Seccomp 和回环接口，设置资源限制并安装 Landlock 文件访问规则。
+[Compose](compose.yaml) 为执行器设置只读根文件系统、Seccomp 和禁止提权。Execd 使用 `strict`、`setpriv` 和独立挂载。默认 `share_net=false`，[Guard](executor/guard.c) 检查会话仅有回环接口。显式联网时跳过此项检查，两种模式都检查有效权限和 Seccomp，设置资源限制并安装 Landlock 文件访问规则。
 
 **必须信任宿主机、网关、Storage 和共享 Execd。** 网关能授权租户访问，Storage 能解密文件，Execd 能接触活跃会话的明文。静态加密无法保护已被这些组件读取的明文。网关与执行器之间的控制请求使用明文 HTTP，管理端口没有发布到宿主机，请勿将无关服务接入 `control` 网络。
 
@@ -190,7 +211,7 @@ curl -fsS "$BASE/tools/file/read" -H "Authorization: Bearer $TOKEN" \
 | Bash 调用 | 执行超时 1–30 秒，默认 30 秒。命令 32 KiB，合并输出 256 KiB |
 | 文件工具 | 单次文件接口 1 MiB |
 | 单次请求 | 整组内存 512 MiB、CPU 0.5 核、64 个进程或线程，禁用 swap |
-| 会话内进程 | 每进程虚拟地址空间 512 MiB、文件描述符 256，单文件 16 MiB。每 UID 最多 64 个进程或线程 |
+| 会话内进程 | 每进程虚拟地址空间 1 GiB，供 Go 运行时预留映射。文件描述符 256，单文件 16 MiB。每 UID 最多 64 个进程或线程 |
 | 共享执行器 | 2 核、2 GiB 内存、256 个进程或线程 |
 
 ### 谁负责回收任务
