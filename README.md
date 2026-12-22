@@ -148,7 +148,9 @@ bash start.sh
 
 **联网范围覆盖全部租户。** 会话能访问公网、执行器可达的内网地址和 Execd 控制端口，也能通过网络发送工作区数据。此模式没有域名白名单，不能用于不可信任务。
 
-每次会话都会设置 `CCNU_KB_BASE_URL=https://ccnu-kb.muxixyz.com`。基础镜像可用 `curl -fsS "$CCNU_KB_BASE_URL/v1/healthz"` 测试联网。自行安装 [kbctl](https://github.com/muxi-Infra/ccnu-kb-CLI) 后也可以运行 `kbctl health`。
+### 可选的 Bash 环境配置
+
+需要给工具提供公共环境变量时，可由部署方将可信的 Bash 文件只读挂载到执行器的 `/etc/shellberth.bash`。文件中可写 `export EXAMPLE_URL=https://example.org`。默认不挂载。该文件在 Guard 设置权限后由 Bash 读取，所有租户均可见，请勿写入密钥或加载租户可写的脚本。
 
 ## 设计取舍
 

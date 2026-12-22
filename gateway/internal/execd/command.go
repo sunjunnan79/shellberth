@@ -9,7 +9,8 @@ const (
 	// Compose 已开启 no-new-privileges，guard 会在执行用户代码前核对实际状态。
 	guard  = "/opt/shellberth/guard "
 	Script = "/tmp/tool-command.sh"
-	Bash   = "cd /workspace && HOME=/tmp " + guard + "/bin/bash --noprofile --norc " + Script
+	// 仅向受限 Bash 指定部署方的可选只读启动文件，不继承执行器的环境变量。
+	Bash = "cd /workspace && HOME=/tmp BASH_ENV=/etc/shellberth.bash " + guard + "/bin/bash --noprofile --norc " + Script
 
 	probePrefix = guard + "/bin/bash -c 'test \"$(id -u)\" = "
 	probeSuffix = " && test ! -e /run/workspace-shared && test ! -e /run/execd-secret" +

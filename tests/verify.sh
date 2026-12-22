@@ -53,9 +53,6 @@ test "$(ulimit -Hu)" = 64
 test "$(ulimit -Hf)" = 16384
 test "$(ulimit -Ht)" = 30
 test "$(ulimit -Hv)" = 1048576
-# CLI 由部署方选装，基础镜像只需要保证默认地址和资源限制。
-test "$CCNU_KB_BASE_URL" = https://ccnu-kb.muxixyz.com
-if command -v kbctl >/dev/null; then kbctl --help >/dev/null; fi
 test -e /opt/shellberth/isolation.toml
 if cat /opt/shellberth/isolation.toml >/dev/null 2>&1; then exit 1; fi
 test -d /official && test ! -w /official || exit 1

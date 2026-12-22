@@ -89,7 +89,7 @@ static int limit_workload(void) {
         return 0;
     const struct { int resource; rlim_t value; } limits[] = {
         {RLIMIT_NPROC, 64}, {RLIMIT_NOFILE, 256}, {RLIMIT_FSIZE, 16 << 20},
-        /* 64 位 Go 启动时会预留页索引的虚拟地址空间。给 kbctl 留足映射空间，
+        /* 64 位 Go 启动时会预留页索引的虚拟地址空间。给 Go 程序留足映射空间，
          * 整个请求的实际内存仍由 Supervisor 的 memory.max 限制在 512 MiB。 */
         {RLIMIT_CPU, 30}, {RLIMIT_AS, 1UL << 30},
     };
@@ -149,9 +149,6 @@ int main(int argc, char **argv) {
     if (syscall(SYS_landlock_restrict_self, ruleset, 0) == -1)
         return reject("Landlock restrict self");
     close(ruleset);
-    /* Execd 禁止继承容器环境。只在受限会话中设置知识库的公开地址。 */
-    if (setenv("CCNU_KB_BASE_URL", "https://ccnu-kb.muxixyz.com", 1))
-        return reject("CCNU_KB_BASE_URL");
     /* 规则作用于当前进程及其后代，exec 后仍有效，用户进程无法撤销。 */
     execv(argv[1], &argv[1]);
     return reject("Landlock exec");

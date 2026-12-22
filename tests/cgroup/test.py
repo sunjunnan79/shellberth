@@ -1,29 +1,14 @@
 """固定测试负载。检查子组内存、CPU、进程数和整组回收。"""
 import time
-from shutil import which
 from concurrent.futures import ThreadPoolExecutor
 from session import require, stats, receipt, ROOT, session
 
 
 def check_basic():
     with session(10001) as (group, run, work):
-        result = run("set -e; test ! -e /run/jobs; test ! -e /run/supervisor.sock; test ! -w /sys/fs/cgroup; id -u > uid")
+        result = run("set -e; test ! -e /run/jobs; test ! -e /run/supervisor.sock; test ! -w /sys/fs/cgroup; test $(ulimit -Hv) = 1048576; id -u > uid")
         require((work/"uid").exists() and (work/"uid").read_text().strip()=="10001", result)
         print("PASS uid=10001, control directory hidden", flush=True)
-
-
-def check_kbctl():
-    # 直接经过 Execd 和 Guard 启动 CLI，确保环境过滤后地址仍有效。
-    # 帮助命令无需联网，也能覆盖 Go 运行时虚拟地址空间预留。
-    with session(10007) as (group, run, work):
-        result = run("""set -eu
-test "$CCNU_KB_BASE_URL" = https://ccnu-kb.muxixyz.com
-test "$(ulimit -Hv)" = 1048576
-kbctl --help > help.txt
-echo ok > started""")
-        require((work/"started").exists() and "kbctl" in (work/"help.txt").read_text(), result)
-        require((group/"memory.max").read_text().strip() == "536870912", "请求内存上限异常")
-        print("PASS kbctl --help, CCNU_KB_BASE_URL, 1 GiB address space, 512 MiB cgroup")
 
 
 def check_limits():
@@ -93,9 +78,6 @@ def check_timeout():
 
 if __name__ == "__main__":
     check_basic()
-    # 基础镜像不依赖 kbctl。选装后必须能在真实受限会话内启动。
-    if which("kbctl"):
-        check_kbctl()
     check_limits()
     check_memory()
     check_timeout()
